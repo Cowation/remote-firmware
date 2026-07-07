@@ -1,0 +1,18 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build firmware",
+      "type": "shell",
+      "command": "make -j$(nproc)",
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "Flash firmware",
+      "type": "shell",
+      "command": "stm32-flash-f103 build/${workspaceFolderBasename}.elf",
+      "problemMatcher": []
+    }
+  ]
+}

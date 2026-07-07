@@ -1,0 +1,40 @@
+# Build output
+/build/
+/Debug/
+/Release/
+
+# GCC/embedded build products
+*.o
+*.d
+*.lst
+*.elf
+*.hex
+*.bin
+*.map
+*.su
+*.gcno
+*.gcda
+
+# Local environment
+/.direnv/
+/.envrc
+/.venv/
+/venv/
+
+# Editor and IDE state
+*.swp
+*.swo
+*~
+/.idea/
+/.metadata/
+/.settings/
+
+# Keep useful VS Code project configuration, ignore per-user state.
+/.vscode/*
+!/.vscode/tasks.json
+!/.vscode/launch.json
+!/.vscode/c_cpp_properties.json
+
+# OS files
+.DS_Store
+Thumbs.db
