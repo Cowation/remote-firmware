@@ -93,9 +93,14 @@ Storage_Status Storage_DeleteProfile(Storage_ProfileId profile_id);
 Storage_Status Storage_ListProfiles(Storage_Profile* profiles, size_t capacity,
                                     size_t* count);
 
-/** @brief Save or update one button summary. */
+/** @brief Save or update one button summary.
+ *
+ * Set button->id to zero to create a new button. Storage assigns a globally
+ * increasing ID and writes it back to button->id. A nonzero ID updates an
+ * existing button in the selected profile.
+ */
 Storage_Status Storage_SaveButton(Storage_ProfileId profile_id,
-                                  const Storage_Button* button);
+                                  Storage_Button* button);
 
 /** @brief List button summaries for one profile. */
 Storage_Status Storage_ListButtons(Storage_ProfileId profile_id,
@@ -116,14 +121,12 @@ Storage_Status Storage_LoadWaveform(Storage_ProfileId profile_id,
                                     Storage_ButtonId button_id,
                                     Ir_Waveform* waveform);
 
-/** @brief Save an AC state payload for a stateful profile. */
+/** @brief Save the current AC state maintained by a stateful profile. */
 Storage_Status Storage_SaveAcState(Storage_ProfileId profile_id,
-                                   Storage_ButtonId button_id,
                                    const Ir_AcState* state);
 
-/** @brief Load an AC state payload for a stateful profile. */
+/** @brief Load the current AC state maintained by a stateful profile. */
 Storage_Status Storage_LoadAcState(Storage_ProfileId profile_id,
-                                   Storage_ButtonId button_id,
                                    Ir_AcState* state);
 
 /** @brief CRC32 helper for records and test files. */
