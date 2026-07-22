@@ -28,6 +28,9 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
+#include "ir_subsystem.h"
+#include "platform_integration.h"
+
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -96,6 +99,11 @@ int main(void) {
   MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
 
+  /* Initialize user-owned services after all CubeMX peripherals are ready. */
+  Platform_Init();
+  Platform_SchedulerInit();
+  Ir_Init();
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -104,6 +112,9 @@ int main(void) {
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    /* Timeout/finalization work stays in the main loop and never blocks an ISR. */
+    (void)Ir_CapturePoll();
+    Platform_SchedulerRunOnce();
   }
   /* USER CODE END 3 */
 }

@@ -58,6 +58,8 @@ Core/Src/dma.c \
 Core/Src/i2c.c \
 Core/Src/spi.c \
 Core/Src/tim.c \
+Core/Src/platform_integration.c \
+Core/Src/ir_subsystem.c \
 Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_i2c.c \
 Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_spi.c \
 Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_tim.c \

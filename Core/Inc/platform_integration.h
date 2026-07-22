@@ -20,6 +20,7 @@ extern "C" {
 #define PLATFORM_SRAM_BYTES (20u * 1024u)
 #define PLATFORM_FLASH_BYTES (64u * 1024u)
 #define PLATFORM_FLASH_PAGE_BYTES 1024u
+#define PLATFORM_IR_TIMING_MAX_US 60000u
 
 /** @brief Logical board signals. The .c file maps these to real STM32 pins. */
 typedef enum {
@@ -110,20 +111,55 @@ HAL_StatusTypeDef Platform_SpiDmaTransmit(const uint8_t* data, size_t len);
 /** @brief true while the SPI-DMA buffer is still in use. */
 bool Platform_SpiDmaIsBusy(void);
 
-/** @brief Start the IR carrier PWM, usually 30 kHz to 60 kHz. */
+/**
+ * @brief Configure and start the IR carrier timer with its output gated off.
+ *
+ * @param[in] carrier_hz Requested carrier frequency in hertz.
+ * @retval HAL_OK The carrier timer started successfully.
+ * @retval HAL_ERROR The requested frequency is unsupported.
+ */
 HAL_StatusTypeDef Platform_IrCarrierStart(uint32_t carrier_hz);
 
-/** @brief Stop the IR carrier PWM. */
+/**
+ * @brief Stop the IR carrier timer and force its output off.
+ */
 void Platform_IrCarrierStop(void);
 
-/** @brief Enable carrier output during a mark, disable it during a space. */
+/**
+ * @brief Gate the carrier output for a waveform mark or space.
+ *
+ * @param[in] enabled true to drive a carrier mark; false for an idle space.
+ */
 void Platform_IrTxGateSet(bool enabled);
 
-/** @brief Start timer capture for the TSMP96000 receiver output. */
+/**
+ * @brief Start 1 MHz timer capture for the TSMP96000 receiver output.
+ *
+ * @retval HAL_OK Receiver capture started successfully.
+ * @retval HAL_BUSY TIM2 is already used by capture or transmit timing.
+ * @retval HAL_ERROR The HAL timer operation failed.
+ */
 HAL_StatusTypeDef Platform_IrCaptureStart(void);
 
-/** @brief Stop timer capture for the IR receiver. */
+/**
+ * @brief Stop timer capture for the IR receiver.
+ */
 void Platform_IrCaptureStop(void);
+
+/**
+ * @brief Schedule one transmit-envelope interrupt relative to now.
+ *
+ * @param[in] delay_us Delay in microseconds, from 1 through
+ *                     PLATFORM_IR_TIMING_MAX_US.
+ * @retval HAL_OK The interrupt was scheduled.
+ * @retval HAL_ERROR The delay is invalid or TIM2 is capturing receiver input.
+ */
+HAL_StatusTypeDef Platform_IrTimingSchedule(uint32_t delay_us);
+
+/**
+ * @brief Stop the transmit-envelope timer interrupt.
+ */
+void Platform_IrTimingStop(void);
 
 /** @brief Unlock internal Flash before erase/program operations. */
 HAL_StatusTypeDef Platform_FlashUnlock(void);
