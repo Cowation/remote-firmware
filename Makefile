@@ -57,6 +57,7 @@ Core/Src/syscalls.c \
 Core/Src/dma.c \
 Core/Src/i2c.c \
 Core/Src/spi.c \
+Core/Src/display_ui.c \
 Core/Src/tim.c \
 Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_i2c.c \
 Drivers/STM32F1xx_HAL_Driver/Src/stm32f1xx_hal_spi.c \
