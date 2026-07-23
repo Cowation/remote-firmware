@@ -34,6 +34,7 @@ typedef struct {
 typedef struct {
   /* Transmission advances asynchronously from TIM2 compare interrupts. */
   volatile bool busy;
+  volatile Ir_Status terminal_status;
   const Ir_Waveform* waveform;
   volatile uint16_t edge_index;
   volatile uint8_t repeats_remaining;
@@ -65,8 +66,6 @@ static bool Ir_WaveformIsValid(const Ir_Waveform* waveform) {
 
   for (index = 0u; index < waveform->edge_count; ++index) {
     if (waveform->edges[index].duration_us == 0u ||
-        waveform->edges[index].type < IR_MARK ||
-        waveform->edges[index].type > IR_SPACE ||
         (index > 0u &&
          waveform->edges[index].type == waveform->edges[index - 1u].type)) {
       return false;
@@ -82,13 +81,17 @@ static bool Ir_CaptureAppendEdge(Ir_EdgeType type, uint32_t duration_us) {
   if (duration_us == 0u || waveform == NULL) {
     return true;
   }
+  if (duration_us > IR_EDGE_DURATION_MAX_US) {
+    capture_state.terminal_status = IR_BUFFER_FULL;
+    return false;
+  }
 
   edge_count = waveform->edge_count;
   /* Normalize adjacent equal levels so decoders always see mark/space pairs. */
   if (edge_count > 0u && waveform->edges[edge_count - 1u].type == type) {
     uint32_t previous = waveform->edges[edge_count - 1u].duration_us;
 
-    if (duration_us > UINT32_MAX - previous) {
+    if (duration_us > IR_EDGE_DURATION_MAX_US - previous) {
       capture_state.terminal_status = IR_BUFFER_FULL;
       return false;
     }
@@ -340,10 +343,11 @@ static bool Ir_DecodeRc5(const Ir_Waveform* waveform, Ir_Analysis* analysis) {
   return false;
 }
 
-static void Ir_TransmitFinish(void) {
+static void Ir_TransmitFinish(Ir_Status status) {
   Platform_IrTimingStop();
   Platform_IrTxGateSet(false);
   Platform_IrCarrierStop();
+  transmit_state.terminal_status = status;
   transmit_state.busy = false;
   transmit_state.waveform = NULL;
 }
@@ -357,7 +361,7 @@ static bool Ir_TransmitScheduleRemaining(void) {
   }
   transmit_state.remaining_us -= delay_us;
   if (Platform_IrTimingSchedule(delay_us) != HAL_OK) {
-    Ir_TransmitFinish();
+    Ir_TransmitFinish(IR_HAL_ERROR);
     return false;
   }
   return true;
@@ -376,6 +380,7 @@ void Ir_Init(void) {
   memset(&capture_state, 0, sizeof(capture_state));
   memset(&transmit_state, 0, sizeof(transmit_state));
   capture_state.terminal_status = IR_OK;
+  transmit_state.terminal_status = IR_OK;
   Platform_IrCaptureStop();
   Platform_IrTimingStop();
   Platform_IrTxGateSet(false);
@@ -497,6 +502,16 @@ Ir_Status Ir_CaptureStop(void) {
   return IR_OK;
 }
 
+void Ir_CaptureCancel(void) {
+  if (!capture_state.active) {
+    return;
+  }
+  Platform_IrCaptureStop();
+  capture_state.active = false;
+  capture_state.waveform = NULL;
+  capture_state.terminal_status = IR_CANCELLED;
+}
+
 bool Ir_CaptureIsActive(void) { return capture_state.active; }
 
 Ir_Status Ir_Analyze(const Ir_Waveform* waveform, Ir_Analysis* analysis) {
@@ -541,6 +556,7 @@ Ir_Status Ir_Transmit(const Ir_Waveform* waveform, uint8_t repeat_count) {
   transmit_state.repeats_remaining = repeat_count;
   transmit_state.remaining_us = 0u;
   transmit_state.in_repeat_gap = false;
+  transmit_state.terminal_status = IR_BUSY;
   transmit_state.busy = true;
   if (!Ir_TransmitStartCurrentEdge()) {
     return IR_HAL_ERROR;
@@ -550,15 +566,18 @@ Ir_Status Ir_Transmit(const Ir_Waveform* waveform, uint8_t repeat_count) {
 
 bool Ir_TransmitIsBusy(void) { return transmit_state.busy; }
 
+Ir_Status Ir_TransmitPoll(void) {
+  return transmit_state.busy ? IR_BUSY : transmit_state.terminal_status;
+}
+
 void Ir_TransmitCancel(void) {
   if (transmit_state.busy) {
-    Ir_TransmitFinish();
+    Ir_TransmitFinish(IR_CANCELLED);
   }
 }
 
 Ir_Status Ir_GenerateAcFrame(const Ir_AcState* state, Ir_Waveform* waveform) {
-  if (state == NULL || waveform == NULL || state->mode < IR_AC_AUTO ||
-      state->mode > IR_AC_FAN || state->fan < IR_FAN_AUTO ||
+  if (state == NULL || waveform == NULL || state->mode > IR_AC_FAN ||
       state->fan > IR_FAN_HIGH || state->temperature_c < 16 ||
       state->temperature_c > 30) {
     return IR_BAD_ARGUMENT;
@@ -663,7 +682,7 @@ void Ir_TransmitTimerFromISR(void) {
   }
 
   if (transmit_state.repeats_remaining == 0u) {
-    Ir_TransmitFinish();
+    Ir_TransmitFinish(IR_OK);
     return;
   }
 

@@ -5,12 +5,21 @@
 #include "i2c.h"
 #include "ir_subsystem.h"
 #include "main.h"
+#include "power_input.h"
 #include "spi.h"
 #include "tim.h"
+#include "uart_diag.h"
 
-#define PLATFORM_I2C_TIMEOUT_MS 100u
+#define PLATFORM_I2C_TIMEOUT_MS 10u
 #define PLATFORM_FLASH_START 0x08000000u
 #define PLATFORM_FLASH_END (PLATFORM_FLASH_START + PLATFORM_FLASH_BYTES)
+#define PLATFORM_BUTTON_EXTI_MASK                                          \
+  (BTN_UP_Pin | BTN_DOWN_Pin | BTN_LEFT_Pin | BTN_RIGHT_Pin | BTN_OK_Pin | \
+   BTN_BACK_Pin)
+
+extern const uint8_t __storage_start__[];
+extern const uint8_t __storage_end__[];
+extern void SystemClock_Config(void);
 
 /* TIM2 capture and transmit-envelope scheduling are mutually exclusive. */
 static volatile bool ir_carrier_active;
@@ -228,7 +237,6 @@ HAL_StatusTypeDef Platform_IrTimingSchedule(uint32_t delay_us) {
   CLEAR_BIT(htim2.Instance->CCMR1,
             TIM_CCMR1_CC1S | TIM_CCMR1_OC1M | TIM_CCMR1_OC1PE);
   CLEAR_BIT(htim2.Instance->CCER, TIM_CCER_CC1E);
-  /* Restart from zero so a stale counter value cannot shorten this interval. */
   __HAL_TIM_SET_COUNTER(&htim2, 0u);
   __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, delay_us);
   __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_CC1 | TIM_FLAG_CC1OF);
@@ -254,9 +262,10 @@ void Platform_FlashLock(void) { (void)HAL_FLASH_Lock(); }
 HAL_StatusTypeDef Platform_FlashErasePage(uint32_t page_address) {
   FLASH_EraseInitTypeDef erase = {0};
   uint32_t page_error;
+  uint32_t storage_start = (uint32_t)(uintptr_t)__storage_start__;
+  uint32_t storage_end = (uint32_t)(uintptr_t)__storage_end__;
 
-  if (page_address < PLATFORM_FLASH_START ||
-      page_address >= PLATFORM_FLASH_END ||
+  if (page_address < storage_start || page_address >= storage_end ||
       (page_address % PLATFORM_FLASH_PAGE_BYTES) != 0u) {
     return HAL_ERROR;
   }
@@ -268,7 +277,10 @@ HAL_StatusTypeDef Platform_FlashErasePage(uint32_t page_address) {
 
 HAL_StatusTypeDef Platform_FlashProgramHalfWord(uint32_t address,
                                                 uint16_t value) {
-  if (address < PLATFORM_FLASH_START || address + 1u >= PLATFORM_FLASH_END ||
+  uint32_t storage_start = (uint32_t)(uintptr_t)__storage_start__;
+  uint32_t storage_end = (uint32_t)(uintptr_t)__storage_end__;
+
+  if (address < storage_start || address + 1u >= storage_end ||
       (address & 1u) != 0u) {
     return HAL_ERROR;
   }
@@ -297,13 +309,56 @@ void Platform_ExitCritical(void) {
 
 bool Platform_CanEnterSleep(void) {
   return !Ir_CaptureIsActive() && !Ir_TransmitIsBusy() &&
-         !Platform_SpiDmaIsBusy();
+         !Platform_SpiDmaIsBusy() && PowerInput_CanSleep() && UartDiag_IsIdle();
 }
 
-void Platform_EnterSleep(void) {
-  if (Platform_CanEnterSleep()) {
-    HAL_PWR_EnterSLEEPMode(PWR_MAINREGULATOR_ON, PWR_SLEEPENTRY_WFI);
+HAL_StatusTypeDef Platform_EnterSleep(void) {
+  HAL_StatusTypeDef uart_status;
+
+  if (!Platform_CanEnterSleep() || __get_PRIMASK() != 0u) {
+    return HAL_BUSY;
   }
+  if (UartDiag_PrepareSleep() != HAL_OK) {
+    return HAL_BUSY;
+  }
+
+  HAL_SuspendTick();
+  __disable_irq();
+  SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk;
+
+  __HAL_GPIO_EXTI_CLEAR_IT(PLATFORM_BUTTON_EXTI_MASK);
+  HAL_NVIC_ClearPendingIRQ(EXTI0_IRQn);
+  HAL_NVIC_ClearPendingIRQ(EXTI2_IRQn);
+  HAL_NVIC_ClearPendingIRQ(EXTI3_IRQn);
+  HAL_NVIC_ClearPendingIRQ(EXTI4_IRQn);
+  HAL_NVIC_ClearPendingIRQ(EXTI9_5_IRQn);
+
+  /*
+   * Recheck after clearing stale EXTI state. An edge between this check and
+   * WFI remains pending and wakes STOP, avoiding the classic check/sleep race.
+   */
+  if (!PowerInput_CanSleep() ||
+      __HAL_GPIO_EXTI_GET_IT(PLATFORM_BUTTON_EXTI_MASK) != RESET) {
+    HAL_ResumeTick();
+    (void)UartDiag_HandleWake();
+    __enable_irq();
+    return HAL_BUSY;
+  }
+
+  HAL_PWR_EnterSTOPMode(PWR_LOWPOWERREGULATOR_ON, PWR_STOPENTRY_WFI);
+
+  /*
+   * STOP switches SYSCLK to HSI and disables HSE/PLL. Restore CubeMX's clock
+   * tree before allowing pending EXTI callbacks or peripheral work to run.
+   */
+  SystemClock_Config();
+  HAL_ResumeTick();
+  uart_status = UartDiag_HandleWake();
+  __enable_irq();
+
+  return SystemCoreClock == PLATFORM_CPU_HZ && uart_status == HAL_OK
+             ? HAL_OK
+             : HAL_ERROR;
 }
 
 void Platform_ReportFatalError(uint32_t code) {
@@ -375,7 +430,20 @@ HAL_StatusTypeDef Platform_RunTests(uint32_t test_mask,
     }
   }
   if ((test_mask & PLATFORM_TEST_FLASH) != 0u) {
-    result->passed_mask |= PLATFORM_TEST_FLASH;
+    uint32_t storage_start = (uint32_t)(uintptr_t)__storage_start__;
+    uint32_t storage_end = (uint32_t)(uintptr_t)__storage_end__;
+
+    if (storage_start >= PLATFORM_FLASH_START &&
+        storage_end <= PLATFORM_FLASH_END &&
+        storage_end - storage_start == 16u * PLATFORM_FLASH_PAGE_BYTES &&
+        (storage_start % PLATFORM_FLASH_PAGE_BYTES) == 0u) {
+      result->passed_mask |= PLATFORM_TEST_FLASH;
+    } else {
+      result->failed_mask |= PLATFORM_TEST_FLASH;
+      if (result->first_error == 0u) {
+        result->first_error = PLATFORM_TEST_FLASH;
+      }
+    }
   }
 
   return result->failed_mask == 0u ? HAL_OK : HAL_ERROR;

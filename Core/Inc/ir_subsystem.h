@@ -15,7 +15,8 @@ extern "C" {
 #define IR_CARRIER_MIN_HZ 30000u
 #define IR_CARRIER_MAX_HZ 60000u
 #define IR_CARRIER_DEFAULT_HZ 38000u
-#define IR_MAX_EDGES 256u
+#define IR_MAX_EDGES 512u
+#define IR_EDGE_DURATION_MAX_US 0x7FFFFFFFu
 #define IR_CAPTURE_IDLE_TIMEOUT_MS 120u
 #define IR_CAPTURE_START_TIMEOUT_MS 5000u
 
@@ -23,6 +24,7 @@ extern "C" {
 typedef enum {
   IR_OK,
   IR_BUSY,
+  IR_CANCELLED,
   IR_TIMEOUT,
   IR_BUFFER_FULL,
   IR_UNSUPPORTED,
@@ -47,9 +49,17 @@ typedef enum {
 
 /** @brief One mark or space duration. */
 typedef struct {
-  Ir_EdgeType type;
-  uint32_t duration_us;
+  /*
+   * Captured edges always alternate between mark and space, so one bit is
+   * sufficient for the level. Keeping an edge to one word lets long AC frames
+   * fit in the STM32F103's 20 KiB SRAM.
+   */
+  uint32_t type : 1;
+  uint32_t duration_us : 31;
 } Ir_Edge;
+
+_Static_assert(sizeof(Ir_Edge) == sizeof(uint32_t),
+               "Ir_Edge must remain one 32-bit word");
 
 /** @brief Learned signal stored as mark/space timings, not raw carrier edges. */
 typedef struct {
@@ -140,6 +150,11 @@ Ir_Status Ir_CapturePoll(void);
 Ir_Status Ir_CaptureStop(void);
 
 /**
+ * @brief Cancel capture without accepting or analyzing the partial waveform.
+ */
+void Ir_CaptureCancel(void);
+
+/**
  * @brief Check whether a learning operation is active.
  *
  * @return true while capture is active; otherwise false.
@@ -177,6 +192,16 @@ Ir_Status Ir_Transmit(const Ir_Waveform* waveform, uint8_t repeat_count);
  * @return true while transmission is active; otherwise false.
  */
 bool Ir_TransmitIsBusy(void);
+
+/**
+ * @brief Poll the terminal state of the asynchronous transmitter.
+ *
+ * @retval IR_BUSY Transmission is still active.
+ * @retval IR_OK Transmission completed successfully.
+ * @retval IR_CANCELLED Transmission was cancelled.
+ * @retval IR_HAL_ERROR Envelope scheduling failed.
+ */
+Ir_Status Ir_TransmitPoll(void);
 
 /**
  * @brief Cancel an active transmission and force the carrier output off.

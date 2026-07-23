@@ -29,9 +29,12 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
+#include "app.h"
 #include "display_ui.h"
 #include "ir_subsystem.h"
 #include "platform_integration.h"
+#include "power_input.h"
+#include "uart_diag.h"
 
 /* USER CODE END Includes */
 
@@ -53,13 +56,6 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-
-static const Display_Model display_model = {
-    .profile_name = "NO PROFILE",
-    .button_name = "SELECT",
-    .status_text = "READY",
-};
-static const Display_Battery display_battery = {0};
 
 /* USER CODE END PV */
 
@@ -109,14 +105,18 @@ int main(void) {
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
 
-  if (Display_Init() != HAL_OK) {
-    Error_Handler();
-  }
-
   /* Initialize user-owned services after all CubeMX peripherals are ready. */
   Platform_Init();
   Platform_SchedulerInit();
   Ir_Init();
+  if (PowerInput_Init() != HAL_OK) {
+    Error_Handler();
+  }
+  UartDiag_Init();
+  if (Display_Init() != HAL_OK) {
+    Error_Handler();
+  }
+  App_Init();
 
   /* USER CODE END 2 */
 
@@ -126,9 +126,7 @@ int main(void) {
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-    Display_Render(&display_model, &display_battery);
-    /* Timeout/finalization work stays in the main loop and never blocks an ISR. */
-    (void)Ir_CapturePoll();
+    App_RunOnce();
     Platform_SchedulerRunOnce();
   }
   /* USER CODE END 3 */

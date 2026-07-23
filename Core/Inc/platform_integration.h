@@ -183,8 +183,15 @@ void Platform_ExitCritical(void);
 /** @brief true if all modules are ready for sleep. */
 bool Platform_CanEnterSleep(void);
 
-/** @brief Enter the selected low-power mode. */
-void Platform_EnterSleep(void);
+/**
+ * @brief Enter STOP mode with the low-power regulator and restore the PLL.
+ *
+ * @retval HAL_OK STOP mode was entered and the 72 MHz clock was restored.
+ * @retval HAL_BUSY A peripheral, queued event, UART transmission, or button
+ *                  made sleep unsafe.
+ * @retval HAL_ERROR The restored clock does not match PLATFORM_CPU_HZ.
+ */
+HAL_StatusTypeDef Platform_EnterSleep(void);
 
 /** @brief Report a fatal error, usually over UART or by trapping. */
 void Platform_ReportFatalError(uint32_t code);

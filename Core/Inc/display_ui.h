@@ -26,7 +26,7 @@ extern "C" {
 /** Maximum number of pixels accepted by one DMA window transfer. */
 #define DISPLAY_DMA_MAX_PIXELS (DISPLAY_WIDTH * 4u)
 #define DISPLAY_MAX_PROFILE_ITEMS 8u
-#define DISPLAY_MAX_BUTTON_ITEMS 12u
+#define DISPLAY_MAX_BUTTON_ITEMS 16u
 
 /** @brief Build a 16-bit RGB565 color from 8-bit RGB values. */
 #define DISPLAY_RGB565(red, green, blue)                  \
@@ -57,6 +57,10 @@ typedef enum {
 typedef enum {
   DISPLAY_VIEW_HOME,
   DISPLAY_VIEW_LEARN,
+  DISPLAY_VIEW_SAVING,
+  DISPLAY_VIEW_TRANSMIT,
+  DISPLAY_VIEW_RESULT,
+  DISPLAY_VIEW_DELETE_CONFIRM,
   DISPLAY_VIEW_PROFILES,
   DISPLAY_VIEW_ASSIGN_BUTTON,
   DISPLAY_VIEW_AC_STATE,
@@ -77,6 +81,7 @@ typedef enum {
 /** @brief Battery state shown in the UI. */
 typedef struct {
   uint8_t percent;
+  bool available;
   bool charging;
   bool low;
 } Display_Battery;
@@ -101,6 +106,8 @@ typedef enum {
   DISPLAY_ACTION_NONE,
   DISPLAY_ACTION_TRANSMIT,
   DISPLAY_ACTION_START_LEARN,
+  DISPLAY_ACTION_REQUEST_DELETE,
+  DISPLAY_ACTION_CONFIRM_DELETE,
   DISPLAY_ACTION_CANCEL,
   DISPLAY_ACTION_SELECT_PROFILE,
   DISPLAY_ACTION_SELECT_BUTTON,
@@ -143,6 +150,15 @@ HAL_StatusTypeDef Display_SetRotation(Display_Rotation rotation);
 
 /** @brief Turn the backlight on or off. */
 HAL_StatusTypeDef Display_SetBacklight(bool enabled);
+
+/** @brief Turn off and sleep the ST7789 controller before MCU STOP mode. */
+HAL_StatusTypeDef Display_PrepareSleep(void);
+
+/** @brief Wake the ST7789 controller and request a complete redraw. */
+HAL_StatusTypeDef Display_HandleWake(void);
+
+/** @brief true while the ST7789 controller is in sleep-in mode. */
+bool Display_IsSleeping(void);
 
 /** @brief true while SPI-DMA is using the pixel buffer. */
 bool Display_IsBusy(void);

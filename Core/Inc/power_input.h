@@ -71,7 +71,10 @@ typedef enum {
   POWER_BUTTON_SELECT,
   POWER_BUTTON_BACK,
   POWER_BUTTON_POWER,
+  POWER_BUTTON_COUNT,
 } Power_Button;
+
+#define POWER_BUTTON_MASK(button) (1u << (uint32_t)(button))
 
 /** @brief Debounced button event type. */
 typedef enum {
@@ -133,6 +136,22 @@ bool PowerInput_GetButtonEvent(Power_ButtonEvent* event);
 /** @brief true if a button is currently pressed. */
 bool PowerInput_IsButtonPressed(Power_Button button);
 
+/** @brief Debounced mask of buttons asserted by the physical GPIO inputs. */
+uint32_t PowerInput_GetPhysicalPressedMask(void);
+
+/** @brief Mask of buttons currently held through diagnostic injection. */
+uint32_t PowerInput_GetInjectedPressedMask(void);
+
+/**
+ * @brief Inject one diagnostic event into the physical-button event queue.
+ *
+ * UART tests use this API so injected and physical inputs follow the same
+ * application path. Press/release events also update the diagnostic pressed
+ * mask, allowing combinations to be represented faithfully.
+ */
+bool PowerInput_InjectButtonEvent(Power_Button button,
+                                  Power_ButtonEventType type, uint32_t time_ms);
+
 /** @brief true if power/input is ready for sleep. */
 bool PowerInput_CanSleep(void);
 
@@ -144,6 +163,14 @@ void PowerInput_HandleWake(void);
 
 /** @brief Return the last known wake reason. */
 Power_WakeReason PowerInput_GetWakeReason(void);
+
+/**
+ * @brief Button mask latched by EXTI while STOP-mode entry was armed.
+ *
+ * Bits use POWER_BUTTON_MASK() and cover UP, DOWN, LEFT, RIGHT, SELECT, and
+ * BACK.
+ */
+uint32_t PowerInput_GetWakeButtonMask(void);
 
 #ifdef __cplusplus
 }

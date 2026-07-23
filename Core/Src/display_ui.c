@@ -17,8 +17,10 @@
 #endif
 
 #define DISPLAY_CMD_SWRESET 0x01u
+#define DISPLAY_CMD_SLPIN 0x10u
 #define DISPLAY_CMD_SLPOUT 0x11u
 #define DISPLAY_CMD_INVON 0x21u
+#define DISPLAY_CMD_DISPOFF 0x28u
 #define DISPLAY_CMD_NORON 0x13u
 #define DISPLAY_CMD_DISPON 0x29u
 
@@ -90,6 +92,7 @@ static Display_View current_view = DISPLAY_VIEW_HOME;
 static Display_Rotation current_rotation = DISPLAY_ROTATION_90;
 static volatile bool dma_active;
 static bool initialized;
+static bool sleeping;
 static bool redraw_requested = true;
 static bool rendering;
 static bool test_pattern;
@@ -97,11 +100,13 @@ static uint16_t render_y;
 static uint8_t selected_item;
 static uint8_t list_start;
 static Ui_Snapshot snapshot;
+static Ui_Snapshot next_snapshot;
 static Display_Action pending_action;
 static Ui_Command commands[UI_MAX_COMMANDS];
 static size_t command_count;
 static Display_Color tile_pixels[DISPLAY_DMA_MAX_PIXELS];
 static uint8_t dma_bytes[DISPLAY_DMA_MAX_PIXELS * 2u];
+static char battery_text[5];
 
 /* 5x7 ASCII glyphs, columns stored least-significant pixel at the top. */
 static const uint8_t font_5x7[96][5] = {
@@ -231,41 +236,46 @@ static void copy_text(char* destination, const char* source) {
 
 static bool snapshot_changed(const Display_Model* model,
                              const Display_Battery* battery) {
-  Ui_Snapshot next = {0};
+  Ui_Snapshot* next = &next_snapshot;
   size_t i;
 
-  copy_text(next.profile_name, model->profile_name);
-  copy_text(next.button_name, model->button_name);
-  copy_text(next.status_text, model->status_text);
-  next.learning = model->learning;
-  next.transmitting = model->transmitting;
-  next.stateful = model->stateful;
-  next.ac_power = model->ac_power;
-  next.temperature_c = model->temperature_c;
-  next.ac_mode = model->ac_mode;
-  next.fan_level = model->fan_level;
-  next.swing = model->swing;
-  next.battery = *battery;
-  next.profile_count = model->profiles == NULL ? 0u : model->profile_count;
-  if (next.profile_count > DISPLAY_MAX_PROFILE_ITEMS) {
-    next.profile_count = DISPLAY_MAX_PROFILE_ITEMS;
+  memset(next, 0, sizeof(*next));
+  copy_text(next->profile_name, model->profile_name);
+  copy_text(next->button_name, model->button_name);
+  copy_text(next->status_text, model->status_text);
+  next->learning = model->learning;
+  next->transmitting = model->transmitting;
+  next->stateful = model->stateful;
+  next->ac_power = model->ac_power;
+  next->temperature_c = model->temperature_c;
+  next->ac_mode = model->ac_mode;
+  next->fan_level = model->fan_level;
+  next->swing = model->swing;
+  next->battery = *battery;
+  next->profile_count = model->profiles == NULL ? 0u : model->profile_count;
+  if (next->profile_count > DISPLAY_MAX_PROFILE_ITEMS) {
+    next->profile_count = DISPLAY_MAX_PROFILE_ITEMS;
   }
-  for (i = 0u; i < next.profile_count; ++i) {
-    next.profiles[i].id = model->profiles[i].id;
-    copy_text(next.profiles[i].label, model->profiles[i].label);
+  for (i = 0u; i < next->profile_count; ++i) {
+    next->profiles[i].id = model->profiles[i].id;
+    copy_text(next->profiles[i].label, model->profiles[i].label);
   }
-  next.button_count = model->buttons == NULL ? 0u : model->button_count;
-  if (next.button_count > DISPLAY_MAX_BUTTON_ITEMS) {
-    next.button_count = DISPLAY_MAX_BUTTON_ITEMS;
+  next->button_count = model->buttons == NULL ? 0u : model->button_count;
+  if (next->button_count > DISPLAY_MAX_BUTTON_ITEMS) {
+    next->button_count = DISPLAY_MAX_BUTTON_ITEMS;
   }
-  for (i = 0u; i < next.button_count; ++i) {
-    next.buttons[i].id = model->buttons[i].id;
-    copy_text(next.buttons[i].label, model->buttons[i].label);
+  for (i = 0u; i < next->button_count; ++i) {
+    next->buttons[i].id = model->buttons[i].id;
+    copy_text(next->buttons[i].label, model->buttons[i].label);
   }
-  if (memcmp(&snapshot, &next, sizeof(next)) == 0) {
+  if (memcmp(&snapshot, next, sizeof(*next)) == 0) {
     return false;
   }
-  snapshot = next;
+  snapshot = *next;
+  if (current_view == DISPLAY_VIEW_HOME &&
+      selected_item > snapshot.button_count) {
+    selected_item = (uint8_t)snapshot.button_count;
+  }
   return true;
 }
 
@@ -311,38 +321,70 @@ static void add_battery(int16_t x, int16_t y) {
       .y = y,
       .width = 24u,
       .height = 11u,
-      .value = snapshot.battery.percent,
+      .value = snapshot.battery.available ? snapshot.battery.percent : 0xFFu,
       .flag = snapshot.battery.charging,
-      .foreground = snapshot.battery.low ? COLOR_RED : COLOR_GREEN};
+      .foreground = !snapshot.battery.available
+                        ? COLOR_GREY
+                        : (snapshot.battery.low ? COLOR_RED : COLOR_GREEN)};
 }
 
 static void add_header(const char* title) {
+  uint8_t percent = snapshot.battery.percent;
+
+  if (snapshot.battery.available) {
+    if (percent >= 100u) {
+      battery_text[0] = '1';
+      battery_text[1] = '0';
+      battery_text[2] = '0';
+      battery_text[3] = '%';
+      battery_text[4] = '\0';
+    } else {
+      battery_text[0] = percent >= 10u ? (char)('0' + percent / 10u) : ' ';
+      battery_text[1] = (char)('0' + percent % 10u);
+      battery_text[2] = '%';
+      battery_text[3] = '\0';
+    }
+  } else {
+    battery_text[0] = '-';
+    battery_text[1] = '-';
+    battery_text[2] = '%';
+    battery_text[3] = '\0';
+  }
+
   add_rect(0, 0, DISPLAY_WIDTH, 20, COLOR_DARK_GREY);
   add_text(6, 6, title, COLOR_WHITE, 1);
+  add_text(174, 6, battery_text,
+           snapshot.battery.available ? COLOR_WHITE : COLOR_GREY, 1);
   add_battery(205, 4);
 }
 
 static void build_home(void) {
-  add_header("UNIVERSAL REMOTE");
-  add_text(10, 31, "DEVICE", COLOR_GREY, 1);
-  add_text(10, 43,
-           snapshot.profile_name[0] ? snapshot.profile_name : "NO PROFILE",
-           COLOR_WHITE, 2);
-  add_text(10, 67, "BUTTON", COLOR_GREY, 1);
-  add_text(10, 79, snapshot.button_name[0] ? snapshot.button_name : "SELECT",
-           COLOR_CYAN, 2);
-  if (snapshot.learning) {
-    add_rect(0, 112, DISPLAY_WIDTH, 23, COLOR_YELLOW);
-    add_text(76, 120, "LEARNING...", COLOR_BLACK, 1);
-  } else if (snapshot.transmitting) {
-    add_rect(0, 112, DISPLAY_WIDTH, 23, COLOR_BLUE);
-    add_text(70, 120, "TRANSMITTING", COLOR_WHITE, 1);
-  } else {
-    add_text(
-        10, 119,
-        snapshot.status_text[0] ? snapshot.status_text : "OK: SEND  UP: MENU",
-        COLOR_GREY, 1);
+  uint8_t row;
+  const char* footer;
+
+  add_header("IR REMOTE");
+  if (snapshot.button_count == 0u) {
+    add_text(13, 25, "NO SAVED ACTIONS", COLOR_GREY, 1);
   }
+  for (row = 0u; row < 4u; ++row) {
+    size_t item_index = (size_t)list_start + row;
+    const char* label;
+    int16_t y = (int16_t)(43 + row * 19);
+
+    if (item_index > snapshot.button_count) {
+      break;
+    }
+    label = item_index < snapshot.button_count
+                ? snapshot.buttons[item_index].label
+                : "+ RECORD NEW ACTION";
+    if (selected_item == item_index) {
+      add_rect(6, y - 4, 228, 17, COLOR_BLUE);
+    }
+    add_text(13, y, label[0] ? label : "UNNAMED ACTION", COLOR_WHITE, 1);
+  }
+  footer = selected_item < snapshot.button_count ? "OK: PLAY  LEFT: DELETE"
+                                                 : "OK: RECORD";
+  add_text(8, 123, footer, COLOR_GREY, 1);
 }
 
 static void build_profiles(void) {
@@ -367,18 +409,41 @@ static void build_profiles(void) {
 }
 
 static void build_learn(void) {
-  add_header("LEARN SIGNAL");
-  add_text(24, 37,
-           snapshot.button_name[0] ? snapshot.button_name : "NEW BUTTON",
-           COLOR_WHITE, 2);
-  if (snapshot.learning) {
-    add_rect(20, 70, 200, 26, COLOR_YELLOW);
-    add_text(70, 79, "LISTENING...", COLOR_BLACK, 1);
-  } else {
-    add_rect(20, 70, 200, 26, COLOR_BLUE);
-    add_text(58, 79, "PRESS OK TO START", COLOR_WHITE, 1);
-  }
+  add_header("RECORD NEW ACTION");
+  add_text(24, 37, "POINT REMOTE HERE", COLOR_WHITE, 1);
+  add_rect(20, 70, 200, 26, COLOR_YELLOW);
+  add_text(70, 79, snapshot.learning ? "LISTENING..." : "PREPARING...",
+           COLOR_BLACK, 1);
   add_text(60, 114, "BACK: CANCEL", COLOR_GREY, 1);
+}
+
+static void build_operation(const char* title, Display_Color color) {
+  add_header(title);
+  add_rect(12, 42, 216, 46, color);
+  add_text(20, 61,
+           snapshot.status_text[0] ? snapshot.status_text : "WORKING...",
+           color == COLOR_YELLOW ? COLOR_BLACK : COLOR_WHITE, 1);
+  add_text(65, 114, "BACK: CANCEL", COLOR_GREY, 1);
+}
+
+static void build_result(void) {
+  add_header("RESULT");
+  add_rect(12, 42, 216, 46, COLOR_GREEN);
+  add_text(20, 61, snapshot.status_text[0] ? snapshot.status_text : "COMPLETE",
+           COLOR_BLACK, 1);
+  add_text(47, 114, "OK/BACK: HOME", COLOR_GREY, 1);
+}
+
+static void build_delete_confirm(void) {
+  const char* name =
+      snapshot.button_name[0] ? snapshot.button_name : "UNNAMED ACTION";
+
+  add_header("DELETE ACTION");
+  add_text(42, 34, "DELETE SAVED ACTION?", COLOR_WHITE, 1);
+  add_rect(12, 51, 216, 32, COLOR_RED);
+  add_text(20, 63, name, COLOR_WHITE, 1);
+  add_text(73, 96, "OK: DELETE", COLOR_RED, 1);
+  add_text(61, 116, "BACK: CANCEL", COLOR_GREY, 1);
 }
 
 static void build_assign(void) {
@@ -437,9 +502,9 @@ static void build_ac_state(void) {
 
 static void build_error(void) {
   add_rect(0, 0, DISPLAY_WIDTH, DISPLAY_HEIGHT, COLOR_NAVY);
-  add_rect(0, 0, DISPLAY_WIDTH, 24, COLOR_RED);
-  add_text(92, 8, "ERROR", COLOR_WHITE, 1);
-  add_text(12, 47,
+  add_header("ERROR");
+  add_rect(0, 24, DISPLAY_WIDTH, 18, COLOR_RED);
+  add_text(12, 30,
            snapshot.status_text[0] ? snapshot.status_text : "UNKNOWN ERROR",
            COLOR_WHITE, 1);
   add_text(56, 112, "BACK TO CONTINUE", COLOR_GREY, 1);
@@ -471,6 +536,18 @@ static void build_commands(void) {
       break;
     case DISPLAY_VIEW_LEARN:
       build_learn();
+      break;
+    case DISPLAY_VIEW_SAVING:
+      build_operation("SAVING", COLOR_YELLOW);
+      break;
+    case DISPLAY_VIEW_TRANSMIT:
+      build_operation("TRANSMITTING", COLOR_BLUE);
+      break;
+    case DISPLAY_VIEW_RESULT:
+      build_result();
+      break;
+    case DISPLAY_VIEW_DELETE_CONFIRM:
+      build_delete_confirm();
       break;
     case DISPLAY_VIEW_PROFILES:
       build_profiles();
@@ -538,7 +615,8 @@ static bool command_pixel(const Ui_Command* command, uint16_t x, uint16_t y,
       *color = COLOR_WHITE;
       return true;
     }
-    if (local_x >= 2 && local_x <= 21 && local_y >= 2 && local_y <= 8 &&
+    if (command->value != 0xFFu && local_x >= 2 && local_x <= 21 &&
+        local_y >= 2 && local_y <= 8 &&
         (uint16_t)(local_x - 1) * 5u <= command->value) {
       *color = command->foreground;
       return true;
@@ -599,6 +677,7 @@ HAL_StatusTypeDef Display_Init(void) {
   }
   HAL_Delay(20u);
   initialized = status == HAL_OK;
+  sleeping = false;
   Display_Invalidate();
   return status;
 }
@@ -631,6 +710,59 @@ HAL_StatusTypeDef Display_SetBacklight(bool enabled) {
   (void)enabled;
   return HAL_OK;
 }
+
+HAL_StatusTypeDef Display_PrepareSleep(void) {
+  HAL_StatusTypeDef status;
+
+  if (!initialized) {
+    return HAL_ERROR;
+  }
+  if (sleeping) {
+    return HAL_OK;
+  }
+  if (Display_IsBusy()) {
+    return HAL_BUSY;
+  }
+
+  status = write_command(DISPLAY_CMD_DISPOFF, NULL, 0u);
+  if (status == HAL_OK) {
+    HAL_Delay(20u);
+    status = write_command(DISPLAY_CMD_SLPIN, NULL, 0u);
+  }
+  if (status == HAL_OK) {
+    HAL_Delay(120u);
+    sleeping = true;
+    rendering = false;
+  } else {
+    (void)write_command(DISPLAY_CMD_DISPON, NULL, 0u);
+  }
+  return status;
+}
+
+HAL_StatusTypeDef Display_HandleWake(void) {
+  HAL_StatusTypeDef status;
+
+  if (!initialized) {
+    return HAL_ERROR;
+  }
+  if (!sleeping) {
+    return HAL_OK;
+  }
+
+  status = write_command(DISPLAY_CMD_SLPOUT, NULL, 0u);
+  if (status == HAL_OK) {
+    HAL_Delay(120u);
+    status = write_command(DISPLAY_CMD_DISPON, NULL, 0u);
+  }
+  if (status == HAL_OK) {
+    HAL_Delay(20u);
+    sleeping = false;
+    Display_Invalidate();
+  }
+  return status;
+}
+
+bool Display_IsSleeping(void) { return sleeping; }
 
 bool Display_IsBusy(void) {
   if (dma_active && HAL_SPI_GetState(&hspi1) == HAL_SPI_STATE_READY) {
@@ -734,15 +866,23 @@ void Display_HandleInput(Display_Input input) {
   switch (current_view) {
     case DISPLAY_VIEW_HOME:
       if (input == DISPLAY_INPUT_UP) {
-        Display_SetView(DISPLAY_VIEW_PROFILES);
+        move_list_selection(false, snapshot.button_count);
       } else if (input == DISPLAY_INPUT_DOWN) {
-        Display_SetView(DISPLAY_VIEW_LEARN);
-      } else if (input == DISPLAY_INPUT_LEFT) {
-        Display_SetView(DISPLAY_VIEW_ASSIGN_BUTTON);
-      } else if (input == DISPLAY_INPUT_RIGHT && snapshot.stateful) {
-        Display_SetView(DISPLAY_VIEW_AC_STATE);
+        move_list_selection(true, snapshot.button_count);
       } else if (input == DISPLAY_INPUT_SELECT) {
-        emit_action(DISPLAY_ACTION_TRANSMIT, 0u, DISPLAY_AC_FIELD_POWER, 0);
+        if (selected_item < snapshot.button_count) {
+          emit_action(DISPLAY_ACTION_TRANSMIT,
+                      snapshot.buttons[selected_item].id,
+                      DISPLAY_AC_FIELD_POWER, 0);
+        } else {
+          emit_action(DISPLAY_ACTION_START_LEARN, 0u, DISPLAY_AC_FIELD_POWER,
+                      0);
+        }
+      } else if (input == DISPLAY_INPUT_LEFT &&
+                 selected_item < snapshot.button_count) {
+        emit_action(DISPLAY_ACTION_REQUEST_DELETE,
+                    snapshot.buttons[selected_item].id, DISPLAY_AC_FIELD_POWER,
+                    0);
       }
       break;
     case DISPLAY_VIEW_PROFILES:
@@ -764,11 +904,28 @@ void Display_HandleInput(Display_Input input) {
       }
       break;
     case DISPLAY_VIEW_LEARN:
-      if (input == DISPLAY_INPUT_SELECT) {
-        emit_action(DISPLAY_ACTION_START_LEARN, 0u, DISPLAY_AC_FIELD_POWER, 0);
-      } else if (input == DISPLAY_INPUT_BACK) {
+      if (input == DISPLAY_INPUT_BACK) {
         emit_action(DISPLAY_ACTION_CANCEL, 0u, DISPLAY_AC_FIELD_POWER, 0);
         Display_SetView(DISPLAY_VIEW_HOME);
+      }
+      break;
+    case DISPLAY_VIEW_SAVING:
+    case DISPLAY_VIEW_TRANSMIT:
+      if (input == DISPLAY_INPUT_BACK) {
+        emit_action(DISPLAY_ACTION_CANCEL, 0u, DISPLAY_AC_FIELD_POWER, 0);
+      }
+      break;
+    case DISPLAY_VIEW_RESULT:
+      if (input == DISPLAY_INPUT_BACK || input == DISPLAY_INPUT_SELECT) {
+        emit_action(DISPLAY_ACTION_CANCEL, 0u, DISPLAY_AC_FIELD_POWER, 0);
+      }
+      break;
+    case DISPLAY_VIEW_DELETE_CONFIRM:
+      if (input == DISPLAY_INPUT_SELECT) {
+        emit_action(DISPLAY_ACTION_CONFIRM_DELETE, 0u, DISPLAY_AC_FIELD_POWER,
+                    0);
+      } else if (input == DISPLAY_INPUT_BACK) {
+        emit_action(DISPLAY_ACTION_CANCEL, 0u, DISPLAY_AC_FIELD_POWER, 0);
       }
       break;
     case DISPLAY_VIEW_ASSIGN_BUTTON:
@@ -859,7 +1016,7 @@ void Display_Render(const Display_Model* model,
   uint16_t x;
   uint16_t y;
   size_t index = 0u;
-  if (!initialized || model == NULL || battery == NULL) {
+  if (!initialized || sleeping || model == NULL || battery == NULL) {
     return;
   }
   if (snapshot_changed(model, battery)) {

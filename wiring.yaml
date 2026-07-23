@@ -1,0 +1,155 @@
+project:
+  mcu: STM32F103C8T6 development board
+  supply_voltage_logic: 3.3V
+  common_ground_required: true
+
+power_nets:
+  BATTERY_RAW:
+    description: "1-cell LiPo battery, approximately 3.0–4.2 V"
+    connections:
+      - "LiPo red wire / JST positive"
+      - "MAX17048 JST battery connector positive"
+      - "MAX17048 second JST connector positive"
+      - "BQ25185 battery JST positive"
+
+  GND:
+    connections:
+      - "LiPo black wire / JST negative"
+      - "MAX17048 GND"
+      - "BQ25185 battery JST negative"
+      - "BQ25185 green terminal '-'"
+      - "STM32 GND"
+      - "ST7789 GND"
+      - "TSMP96000 GND"
+      - "D882P emitter"
+      - "100 uF capacitor negative"
+      - "ST-Link GND"
+      - "UART adapter GND"
+
+  LOGIC_3V3:
+    source: "BQ25185 board green terminal labeled 3V"
+    connections:
+      - "STM32 3.3V input"
+      - "ST7789 VCC"
+      - "ST7789 BLK"
+      - "TSMP96000 V+ / VIN"
+      - "MAX17048 VIN"
+      - "One side of every pushbutton"
+
+  IR_LOAD:
+    source: "BQ25185 board green terminal labeled 4.5V"
+    description: "Variable system/load rail; not a fixed boosted 4.5 V battery rail"
+    connections:
+      - "33 ohm IR LED current-limiting resistor"
+      - "100 uF capacitor positive"
+
+ir_transmitter:
+  path:
+    - "IR_LOAD"
+    - "33 ohm, 0.5 W resistor"
+    - "TSAL6200 anode"
+    - "TSAL6200 cathode"
+    - "D882P collector"
+    - "D882P emitter"
+    - "GND"
+
+  control:
+    - "STM32 PA8 / TIM1_CH1"
+    - "470 ohm resistor"
+    - "D882P base"
+
+  base_pulldown:
+    - "D882P base"
+    - "10 kohm resistor"
+    - "GND"
+
+ir_receiver:
+  power:
+    - "TSMP96000 V+ -> LOGIC_3V3"
+    - "TSMP96000 GND -> GND"
+  signal:
+    - "TSMP96000 SIG -> STM32 PA1 / TIM2_CH2"
+
+display:
+  module: "ST7789V 8-pin SPI display"
+  connections:
+    GND: "GND"
+    VCC: "LOGIC_3V3"
+    SCL: "STM32 PA5 / SPI1_SCK"
+    SDA: "STM32 PA7 / SPI1_MOSI"
+    RES: "STM32 PB0 / LCD_RESET"
+    DC: "STM32 PB1 / LCD_DC"
+    CS: "STM32 PB12 / LCD_CS"
+    BLK: "LOGIC_3V3"
+
+fuel_gauge:
+  module: "Adafruit MAX17048"
+  battery_path:
+    - "LiPo JST -> MAX17048 JST port 1"
+    - "MAX17048 JST port 2 -> BQ25185 battery JST"
+  logic_connections:
+    VIN: "LOGIC_3V3"
+    GND: "GND"
+    SCL: "STM32 PB6 / I2C1_SCL"
+    SDA: "STM32 PB7 / I2C1_SDA"
+    INT: "Not connected"
+    QST: "Not connected"
+
+buttons:
+  electrical_configuration: "Active-high with STM32 internal pull-down"
+  common_connection: "One side of every button -> LOGIC_3V3"
+  individual_connections:
+    BTN_OK: "Other side -> STM32 PA2 / EXTI2"
+    BTN_BACK: "Other side -> STM32 PA3 / EXTI3"
+    BTN_UP: "Other side -> STM32 PA0 / EXTI0"
+    BTN_DOWN: "Other side -> STM32 PB9 / EXTI9"
+    BTN_LEFT: "Other side -> STM32 PA4 / EXTI4"
+    BTN_RIGHT: "Other side -> STM32 PA6 / EXTI6"
+  development_board_conflicts:
+    PB8: "Reserved by onboard TJA1050 CAN RXD output; not usable as a button input"
+    PB14: "Reserved by onboard 3.3 V -> R14 -> D1 LED path"
+    PB15: "Reserved by onboard 3.3 V -> R15 -> D2 LED path"
+
+swd_debug:
+  SWDIO: "ST-Link SWDIO -> STM32 PA13"
+  SWCLK: "ST-Link SWCLK -> STM32 PA14"
+  GND: "ST-Link GND -> project GND"
+  NRST: "ST-Link NRST -> STM32 NRST; recommended"
+  programmer_power: "Do not connect an ST-Link 3.3V output while the target is battery-powered"
+
+uart_debug:
+  purpose: "Debug logging and agent access only"
+  connections:
+    - "STM32 PA9 / USART1_TX -> USB-UART adapter RX"
+    - "STM32 PA10 / USART1_RX <- USB-UART adapter TX"
+    - "USB-UART adapter GND -> project GND"
+  restrictions:
+    - "Use a 3.3 V TTL UART adapter"
+    - "Do not use an RS-232 voltage-level interface"
+    - "Do not connect adapter VCC while the target is already powered"
+
+low_power:
+  mcu_mode: "STM32 STOP mode with low-power regulator"
+  automatic_timeout_seconds: 30
+  wake_sources:
+    - "BTN_UP / PA0 / EXTI0"
+    - "BTN_OK / PA2 / EXTI2"
+    - "BTN_BACK / PA3 / EXTI3"
+    - "BTN_LEFT / PA4 / EXTI4"
+    - "BTN_RIGHT / PA6 / EXTI6"
+    - "BTN_DOWN / PB9 / EXTI9"
+  limitations:
+    - "USART1 cannot wake the STM32 from STOP mode"
+    - "ST7789 BLK is tied to LOGIC_3V3, so firmware cannot switch off the backlight"
+
+not_connected:
+  - "MAX17048 INT"
+  - "MAX17048 QST"
+  - "ST7789 MISO; the 8-pin display has no MISO connection"
+  - "ST7789 BLK control GPIO; BLK is tied directly to 3.3 V"
+  - "ST-Link 3.3 V power output while battery-powered"
+  - "USB-UART adapter VCC while battery-powered"
+  - "Additional I2C pull-up resistors"
+  - "External pull-up or pull-down resistors for the six buttons"
+  - "100 ohm MOSFET gate resistor"
+  - "100 kohm MOSFET gate pulldown"

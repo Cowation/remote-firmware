@@ -4,37 +4,42 @@
 
 #include "platform_integration.h"
 
-#define STORAGE_FLASH_DATABASE_START 0x08005000u
-#define STORAGE_FLASH_DATABASE_END 0x08010000u
+extern const uint8_t __storage_start__[];
+extern const uint8_t __storage_end__[];
+
+#define STORAGE_FLASH_DATABASE_START ((uint32_t)(uintptr_t)__storage_start__)
+#define STORAGE_FLASH_DATABASE_END ((uint32_t)(uintptr_t)__storage_end__)
 #define STORAGE_FLASH_DATABASE_BYTES \
   (STORAGE_FLASH_DATABASE_END - STORAGE_FLASH_DATABASE_START)
+#define STORAGE_FLASH_DATABASE_EXPECTED_BYTES (16u * 1024u)
 
 #define STORAGE_RECORD_HEADER_BYTES 8u
 #define STORAGE_RECORD_ALIGNMENT 2u
 #define STORAGE_RECORD_MARKER_ERASED 0xFFu
 #define STORAGE_RECORD_MARKER_VALID 0xAAu
 #define STORAGE_RECORD_MARKER_OBSOLETE 0x00u
-#define STORAGE_RECORD_FORMAT_VERSION 1u
+#define STORAGE_RECORD_FORMAT_VERSION 2u
 #define STORAGE_RECORD_KIND_MASK 0x0Fu
 #define STORAGE_RECORD_VERSION_SHIFT 4u
 
-#define STORAGE_MAX_PROFILES 16u
-#define STORAGE_MAX_INDEXED_BUTTONS 128u
+#define STORAGE_MAX_PROFILES 4u
+#define STORAGE_MAX_INDEXED_BUTTONS 16u
 
 #define STORAGE_PROFILE_BODY_BYTES 46u
 #define STORAGE_BUTTON_BODY_BYTES 36u
-#define STORAGE_WAVEFORM_FIXED_BODY_BYTES 18u
+#define STORAGE_WAVEFORM_FIXED_BODY_BYTES 16u
 #define STORAGE_AC_STATE_BODY_BYTES 16u
+#define STORAGE_BUTTON_DELETE_BODY_BYTES 8u
 #define STORAGE_MAX_RECORD_BYTES                                     \
   (STORAGE_RECORD_HEADER_BYTES + STORAGE_WAVEFORM_FIXED_BODY_BYTES + \
-   (IR_MAX_EDGES * 8u))
+   (IR_MAX_EDGES * 4u))
 
 /*
  * Record header, stored little-endian:
  *   byte 0: commit marker
  *   byte 1: format version in the high nibble, record kind in the low nibble
- *   byte 2: total record length, including this header
- *   byte 4: CRC32 over bytes 1..3 followed by the serialized record body
+ *   bytes 2..3: total record length, including this header
+ *   bytes 4..7: CRC32 over bytes 1..3 followed by the serialized record body
  *   byte 8: serialized record body
  *
  * Records are halfword-aligned so marker and type can be committed together by
@@ -45,6 +50,7 @@ typedef enum {
   STORAGE_RECORD_BUTTON = 2u,
   STORAGE_RECORD_WAVEFORM = 3u,
   STORAGE_RECORD_AC_STATE = 4u,
+  STORAGE_RECORD_BUTTON_DELETE = 5u,
 } Storage_RecordKind;
 
 typedef struct {
@@ -70,8 +76,7 @@ static uint32_t storage_write_address = STORAGE_FLASH_DATABASE_START;
 static Storage_ProfileId next_profile_id = 1u;
 static Storage_ButtonId next_button_id = 1u;
 static bool storage_initialized;
-static const uint8_t* storage_database =
-    (const uint8_t*)(uintptr_t)STORAGE_FLASH_DATABASE_START;
+static const uint8_t* storage_database = __storage_start__;
 
 static uint16_t Storage_ReadU16(const uint8_t* data) {
   return (uint16_t)data[0] | ((uint16_t)data[1] << 8);
@@ -172,7 +177,8 @@ static bool Storage_DecodeRecordType(uint8_t encoded_type,
   uint8_t raw_kind = encoded_type & STORAGE_RECORD_KIND_MASK;
 
   if (version != STORAGE_RECORD_FORMAT_VERSION ||
-      raw_kind < STORAGE_RECORD_PROFILE || raw_kind > STORAGE_RECORD_AC_STATE) {
+      raw_kind < STORAGE_RECORD_PROFILE ||
+      raw_kind > STORAGE_RECORD_BUTTON_DELETE) {
     return false;
   }
 
@@ -208,12 +214,16 @@ static bool Storage_RecordLengthIsValid(Storage_RecordKind kind,
 
       expected_length = STORAGE_RECORD_HEADER_BYTES +
                         STORAGE_WAVEFORM_FIXED_BODY_BYTES +
-                        ((size_t)edge_count * 8u);
+                        ((size_t)edge_count * 4u);
       return total_length == expected_length;
 
     case STORAGE_RECORD_AC_STATE:
       return total_length ==
              STORAGE_RECORD_HEADER_BYTES + STORAGE_AC_STATE_BODY_BYTES;
+
+    case STORAGE_RECORD_BUTTON_DELETE:
+      return total_length ==
+             STORAGE_RECORD_HEADER_BYTES + STORAGE_BUTTON_DELETE_BODY_BYTES;
 
     default:
       return false;
@@ -243,17 +253,17 @@ static bool Storage_RecordBodyIsValid(Storage_RecordKind kind,
       edge_count = Storage_ReadU16(body + 12u);
       if (Storage_ReadU32(body) == 0u || Storage_ReadU32(body + 4u) == 0u ||
           Storage_ReadU32(body + 8u) < IR_CARRIER_MIN_HZ ||
-          Storage_ReadU32(body + 8u) > IR_CARRIER_MAX_HZ ||
-          Storage_ReadU32(body + 14u) > IR_PROTOCOL_STATEFUL_AC) {
+          Storage_ReadU32(body + 8u) > IR_CARRIER_MAX_HZ || edge_count == 0u ||
+          body[14] > IR_PROTOCOL_STATEFUL_AC || body[15] > IR_SPACE) {
         return false;
       }
 
       for (edge_index = 0u; edge_index < edge_count; ++edge_index) {
-        const uint8_t* edge =
-            body + STORAGE_WAVEFORM_FIXED_BODY_BYTES + (edge_index * 8u);
+        const uint8_t* duration =
+            body + STORAGE_WAVEFORM_FIXED_BODY_BYTES + (edge_index * 4u);
 
-        if (Storage_ReadU32(edge) > IR_SPACE ||
-            Storage_ReadU32(edge + 4u) == 0u) {
+        if (Storage_ReadU32(duration) == 0u ||
+            Storage_ReadU32(duration) > IR_EDGE_DURATION_MAX_US) {
           return false;
         }
       }
@@ -264,6 +274,9 @@ static bool Storage_RecordBodyIsValid(Storage_RecordKind kind,
       return Storage_ReadU32(body) != 0u && body[4] <= 1u &&
              Storage_ReadU32(body + 5u) <= IR_AC_FAN &&
              Storage_ReadU32(body + 9u) <= IR_FAN_HIGH && body[13] <= 1u;
+
+    case STORAGE_RECORD_BUTTON_DELETE:
+      return Storage_ReadU32(body) != 0u && Storage_ReadU32(body + 4u) != 0u;
 
     default:
       return false;
@@ -463,6 +476,17 @@ static Storage_Status Storage_ProcessRecord(Storage_RecordKind kind,
       }
       break;
 
+    case STORAGE_RECORD_BUTTON_DELETE:
+      profile_id = Storage_ReadU32(body);
+      button_id = Storage_ReadU32(body + 4u);
+      {
+        int button_position = Storage_FindButtonIndex(profile_id, button_id);
+        if (button_position >= 0) {
+          Storage_RemoveButtonIndex((size_t)button_position);
+        }
+      }
+      break;
+
     default:
       return STORAGE_FLASH_ERROR;
   }
@@ -504,6 +528,7 @@ static void Storage_RemoveOrphanedEntries(void) {
   index = 0u;
   while (index < button_index_count) {
     Storage_ButtonIndex* entry = &button_index[index];
+    Storage_ButtonType button_type;
 
     if (entry->button_record_address == 0u ||
         Storage_FindProfileIndex(entry->profile_id) < 0) {
@@ -511,17 +536,26 @@ static void Storage_RemoveOrphanedEntries(void) {
       continue;
     }
 
+    button_type = Storage_GetIndexedButtonType(index);
     if (entry->payload_record_address != 0u) {
       const uint8_t* payload =
           Storage_AddressToPointer(entry->payload_record_address);
       Storage_RecordKind payload_kind;
-      Storage_ButtonType button_type = Storage_GetIndexedButtonType(index);
 
       if (!Storage_DecodeRecordType(payload[1], &payload_kind) ||
           button_type != STORAGE_BUTTON_RAW_WAVEFORM ||
           payload_kind != STORAGE_RECORD_WAVEFORM) {
         entry->payload_record_address = 0u;
       }
+    }
+    /*
+     * A reset, power loss, or corrupt waveform can leave a raw button summary
+     * without its required payload. Do not expose that incomplete action.
+     */
+    if (button_type == STORAGE_BUTTON_RAW_WAVEFORM &&
+        entry->payload_record_address == 0u) {
+      Storage_RemoveButtonIndex(index);
+      continue;
     }
 
     ++index;
@@ -734,7 +768,9 @@ static Storage_Status Storage_AppendPreparedRecord(Storage_RecordKind kind,
     return STORAGE_FLASH_ERROR;
   }
 
-  *record_address = storage_write_address;
+  if (record_address != NULL) {
+    *record_address = storage_write_address;
+  }
   storage_write_address += total_length;
   storage_info.used_bytes += total_length;
   storage_info.free_bytes -= total_length;
@@ -849,7 +885,12 @@ static uint16_t Storage_CountProfileButtons(Storage_ProfileId profile_id) {
 Storage_Status Storage_Init(void) {
   Storage_Status status;
 
-  storage_database = (const uint8_t*)(uintptr_t)STORAGE_FLASH_DATABASE_START;
+  if (STORAGE_FLASH_DATABASE_BYTES != STORAGE_FLASH_DATABASE_EXPECTED_BYTES ||
+      (STORAGE_FLASH_DATABASE_START % STORAGE_FLASH_PAGE_BYTES) != 0u ||
+      (STORAGE_FLASH_DATABASE_END % STORAGE_FLASH_PAGE_BYTES) != 0u) {
+    return STORAGE_FLASH_ERROR;
+  }
+  storage_database = __storage_start__;
   Storage_ResetRuntimeState();
   status = Storage_ScanDatabase(storage_database, STORAGE_FLASH_DATABASE_START);
   if (status == STORAGE_OK || status == STORAGE_CRC_ERROR ||
@@ -912,8 +953,7 @@ Storage_Status Storage_CreateProfile(const char* name, Storage_ProfileType type,
     return STORAGE_FLASH_ERROR;
   }
   if (!Storage_StringIsValid(name, STORAGE_PROFILE_NAME_LEN) ||
-      profile_id == NULL || type < STORAGE_PROFILE_RAW ||
-      type > STORAGE_PROFILE_STATEFUL_AC || protocol < IR_PROTOCOL_RAW ||
+      profile_id == NULL || type > STORAGE_PROFILE_STATEFUL_AC ||
       protocol > IR_PROTOCOL_STATEFUL_AC) {
     return STORAGE_BAD_ARGUMENT;
   }
@@ -1039,7 +1079,6 @@ Storage_Status Storage_SaveButton(Storage_ProfileId profile_id,
   }
   if (button == NULL ||
       !Storage_StringIsValid(button->name, STORAGE_BUTTON_NAME_LEN) ||
-      button->type < STORAGE_BUTTON_RAW_WAVEFORM ||
       button->type > STORAGE_BUTTON_AC_STATE) {
     return STORAGE_BAD_ARGUMENT;
   }
@@ -1138,9 +1177,16 @@ Storage_Status Storage_ListButtons(Storage_ProfileId profile_id,
   return STORAGE_OK;
 }
 
-/** @brief Mark one button and its optional waveform payload obsolete. */
+/**
+ * @brief Append a tombstone for one button and remove it from the live index.
+ *
+ * STM32F1 Flash halfwords cannot be programmed a second time, even when the
+ * new value only clears bits.  Deletion therefore uses an append-only record
+ * instead of changing the commit marker in an existing record.
+ */
 Storage_Status Storage_DeleteButton(Storage_ProfileId profile_id,
                                     Storage_ButtonId button_id) {
+  uint8_t* body = record_buffer + STORAGE_RECORD_HEADER_BYTES;
   int index;
   Storage_Status status;
 
@@ -1152,13 +1198,10 @@ Storage_Status Storage_DeleteButton(Storage_ProfileId profile_id,
     return STORAGE_NOT_FOUND;
   }
 
-  if (button_index[index].payload_record_address != 0u) {
-    status = Storage_MarkObsolete(button_index[index].payload_record_address);
-    if (status != STORAGE_OK) {
-      return status;
-    }
-  }
-  status = Storage_MarkObsolete(button_index[index].button_record_address);
+  Storage_WriteU32(body, profile_id);
+  Storage_WriteU32(body + 4u, button_id);
+  status = Storage_AppendPreparedRecord(STORAGE_RECORD_BUTTON_DELETE,
+                                        STORAGE_BUTTON_DELETE_BODY_BYTES, NULL);
   if (status != STORAGE_OK) {
     return status;
   }
@@ -1182,17 +1225,17 @@ Storage_Status Storage_SaveWaveform(Storage_ProfileId profile_id,
   if (!storage_initialized) {
     return STORAGE_FLASH_ERROR;
   }
-  if (waveform == NULL || waveform->edge_count > IR_MAX_EDGES ||
+  if (waveform == NULL || waveform->edge_count == 0u ||
+      waveform->edge_count > IR_MAX_EDGES ||
       waveform->carrier_hz < IR_CARRIER_MIN_HZ ||
       waveform->carrier_hz > IR_CARRIER_MAX_HZ ||
-      waveform->protocol < IR_PROTOCOL_RAW ||
       waveform->protocol > IR_PROTOCOL_STATEFUL_AC) {
     return STORAGE_BAD_ARGUMENT;
   }
   for (edge_index = 0u; edge_index < waveform->edge_count; ++edge_index) {
-    if (waveform->edges[edge_index].type < IR_MARK ||
-        waveform->edges[edge_index].type > IR_SPACE ||
-        waveform->edges[edge_index].duration_us == 0u) {
+    if (waveform->edges[edge_index].duration_us == 0u ||
+        (edge_index > 0u && waveform->edges[edge_index].type ==
+                                waveform->edges[edge_index - 1u].type)) {
       return STORAGE_BAD_ARGUMENT;
     }
   }
@@ -1207,18 +1250,18 @@ Storage_Status Storage_SaveWaveform(Storage_ProfileId profile_id,
   }
 
   body_length =
-      STORAGE_WAVEFORM_FIXED_BODY_BYTES + ((size_t)waveform->edge_count * 8u);
+      STORAGE_WAVEFORM_FIXED_BODY_BYTES + ((size_t)waveform->edge_count * 4u);
   memset(body, 0, body_length);
   Storage_WriteU32(body, profile_id);
   Storage_WriteU32(body + 4u, button_id);
   Storage_WriteU32(body + 8u, waveform->carrier_hz);
   Storage_WriteU16(body + 12u, waveform->edge_count);
-  Storage_WriteU32(body + 14u, (uint32_t)waveform->protocol);
+  body[14] = (uint8_t)waveform->protocol;
+  body[15] = (uint8_t)waveform->edges[0].type;
   for (edge_index = 0u; edge_index < waveform->edge_count; ++edge_index) {
-    uint8_t* edge =
-        body + STORAGE_WAVEFORM_FIXED_BODY_BYTES + (edge_index * 8u);
-    Storage_WriteU32(edge, (uint32_t)waveform->edges[edge_index].type);
-    Storage_WriteU32(edge + 4u, waveform->edges[edge_index].duration_us);
+    uint8_t* duration =
+        body + STORAGE_WAVEFORM_FIXED_BODY_BYTES + (edge_index * 4u);
+    Storage_WriteU32(duration, waveform->edges[edge_index].duration_us);
   }
 
   old_address = button_index[button_position].payload_record_address;
@@ -1275,12 +1318,13 @@ Storage_Status Storage_LoadWaveform(Storage_ProfileId profile_id,
   edge_count = Storage_ReadU16(body + 12u);
   waveform->carrier_hz = Storage_ReadU32(body + 8u);
   waveform->edge_count = edge_count;
-  waveform->protocol = (Ir_Protocol)Storage_ReadU32(body + 14u);
+  waveform->protocol = (Ir_Protocol)body[14];
   for (edge_index = 0u; edge_index < edge_count; ++edge_index) {
-    const uint8_t* edge =
-        body + STORAGE_WAVEFORM_FIXED_BODY_BYTES + (edge_index * 8u);
-    waveform->edges[edge_index].type = (Ir_EdgeType)Storage_ReadU32(edge);
-    waveform->edges[edge_index].duration_us = Storage_ReadU32(edge + 4u);
+    const uint8_t* duration =
+        body + STORAGE_WAVEFORM_FIXED_BODY_BYTES + (edge_index * 4u);
+    waveform->edges[edge_index].type =
+        (Ir_EdgeType)((body[15] + edge_index) & 1u);
+    waveform->edges[edge_index].duration_us = Storage_ReadU32(duration);
   }
 
   return STORAGE_OK;
@@ -1298,8 +1342,7 @@ Storage_Status Storage_SaveAcState(Storage_ProfileId profile_id,
   if (!storage_initialized) {
     return STORAGE_FLASH_ERROR;
   }
-  if (state == NULL || state->mode < IR_AC_AUTO || state->mode > IR_AC_FAN ||
-      state->fan < IR_FAN_AUTO || state->fan > IR_FAN_HIGH) {
+  if (state == NULL || state->mode > IR_AC_FAN || state->fan > IR_FAN_HIGH) {
     return STORAGE_BAD_ARGUMENT;
   }
 
