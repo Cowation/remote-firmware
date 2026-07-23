@@ -29,6 +29,8 @@
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
 
+#include "display_ui.h"
+
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -49,6 +51,13 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
+
+static const Display_Model display_model = {
+    .profile_name = "NO PROFILE",
+    .button_name = "SELECT",
+    .status_text = "READY",
+};
+static const Display_Battery display_battery = {0};
 
 /* USER CODE END PV */
 
@@ -98,6 +107,10 @@ int main(void) {
   MX_USART1_UART_Init();
   /* USER CODE BEGIN 2 */
 
+  if (Display_Init() != HAL_OK) {
+    Error_Handler();
+  }
+
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -106,6 +119,7 @@ int main(void) {
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+    Display_Render(&display_model, &display_battery);
   }
   /* USER CODE END 3 */
 }

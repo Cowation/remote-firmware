@@ -23,6 +23,11 @@ extern "C" {
 #define DISPLAY_ST7789_MADCTL 0x36u
 #define DISPLAY_ST7789_COLMOD 0x3Au
 
+/** Maximum number of pixels accepted by one DMA window transfer. */
+#define DISPLAY_DMA_MAX_PIXELS (DISPLAY_WIDTH * 4u)
+#define DISPLAY_MAX_PROFILE_ITEMS 8u
+#define DISPLAY_MAX_BUTTON_ITEMS 12u
+
 /** @brief Build a 16-bit RGB565 color from 8-bit RGB values. */
 #define DISPLAY_RGB565(red, green, blue)                  \
   ((Display_Color)(((((uint16_t)(red)) & 0xF8u) << 8) |   \
@@ -76,14 +81,58 @@ typedef struct {
   bool low;
 } Display_Battery;
 
+/** @brief One lightweight item supplied to a UI list. */
+typedef struct {
+  uint32_t id;
+  const char* label;
+} Display_ListItem;
+
+/** @brief Editable field on a stateful air-conditioner screen. */
+typedef enum {
+  DISPLAY_AC_FIELD_POWER,
+  DISPLAY_AC_FIELD_MODE,
+  DISPLAY_AC_FIELD_TEMPERATURE,
+  DISPLAY_AC_FIELD_FAN,
+  DISPLAY_AC_FIELD_SWING,
+} Display_AcField;
+
+/** @brief User intent returned to the application integration layer. */
+typedef enum {
+  DISPLAY_ACTION_NONE,
+  DISPLAY_ACTION_TRANSMIT,
+  DISPLAY_ACTION_START_LEARN,
+  DISPLAY_ACTION_CANCEL,
+  DISPLAY_ACTION_SELECT_PROFILE,
+  DISPLAY_ACTION_SELECT_BUTTON,
+  DISPLAY_ACTION_SAVE_BUTTON,
+  DISPLAY_ACTION_AC_CHANGE,
+  DISPLAY_ACTION_AC_TRANSMIT,
+} Display_ActionType;
+
+typedef struct {
+  Display_ActionType type;
+  uint32_t item_id;
+  Display_AcField ac_field;
+  int16_t value;
+} Display_Action;
+
 /** @brief App state shown in the UI. */
 typedef struct {
   const char* profile_name;
   const char* button_name;
+  const char* status_text;
+  const Display_ListItem* profiles;
+  size_t profile_count;
+  const Display_ListItem* buttons;
+  size_t button_count;
   bool learning;
   bool transmitting;
   bool stateful;
+  bool ac_power;
   int8_t temperature_c;
+  uint8_t ac_mode;
+  uint8_t fan_level;
+  bool swing;
 } Display_Model;
 
 /** @brief Initialize the ST7789 in RGB565 SPI mode. */
@@ -115,8 +164,17 @@ Display_View Display_GetView(void);
 /** @brief Handle one debounced button event. */
 void Display_HandleInput(Display_Input input);
 
+/** @brief Pop one user action for the application to execute. */
+bool Display_GetAction(Display_Action* action);
+
 /** @brief Render the current UI using small buffers, not a full framebuffer. */
 void Display_Render(const Display_Model* model, const Display_Battery* battery);
+
+/** @brief Request a complete redraw on the next render calls. */
+void Display_Invalidate(void);
+
+/** @brief Select a diagnostic color-bar screen for display bring-up. */
+void Display_SetTestPattern(bool enabled);
 
 #ifdef __cplusplus
 }
