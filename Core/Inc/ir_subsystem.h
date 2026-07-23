@@ -16,6 +16,8 @@ extern "C" {
 #define IR_CARRIER_MAX_HZ 60000u
 #define IR_CARRIER_DEFAULT_HZ 38000u
 #define IR_MAX_EDGES 256u
+#define IR_CAPTURE_IDLE_TIMEOUT_MS 120u
+#define IR_CAPTURE_START_TIMEOUT_MS 5000u
 
 /** @brief Result of an IR operation. */
 typedef enum {
@@ -62,6 +64,12 @@ typedef struct {
   uint32_t carrier_hz;
   uint16_t frame_count;
   bool likely_stateful;
+  Ir_Protocol protocol;
+  bool decoded;
+  bool repeat;
+  uint16_t bit_count;
+  uint32_t address;
+  uint32_t command;
 } Ir_Analysis;
 
 /** @brief AC mode for stateful remotes. */
@@ -90,40 +98,119 @@ typedef struct {
   int8_t temperature_c;
 } Ir_AcState;
 
-/** @brief Initialize IR state. */
+/**
+ * @brief Initialize the IR subsystem and leave all IR timers inactive.
+ */
 void Ir_Init(void);
 
-/** @brief Start learning from the active-low TSMP96000 output. */
+/**
+ * @brief Start learning a waveform from the active-low TSMP96000 output.
+ *
+ * @param[out] waveform Destination populated while capture is active. It must
+ *                      remain valid until capture completes or is stopped.
+ * @retval IR_OK Capture started successfully.
+ * @retval IR_BUSY A capture or transmission is already active.
+ * @retval IR_BAD_ARGUMENT @p waveform is NULL.
+ * @retval IR_HAL_ERROR The platform capture timer could not be started.
+ */
 Ir_Status Ir_CaptureStart(Ir_Waveform* waveform);
 
-/** @brief Poll capture work from the main loop. */
+/**
+ * @brief Poll capture completion and timeout handling from the main loop.
+ *
+ * @retval IR_BUSY Capture is still in progress.
+ * @retval IR_OK Capture completed and the waveform was finalized.
+ * @retval IR_TIMEOUT No signal arrived before the start timeout.
+ * @retval IR_BUFFER_FULL The destination waveform ran out of edge storage.
+ * @retval IR_UNSUPPORTED The measured carrier is outside the supported range.
+ * @retval IR_HAL_ERROR A capture platform operation failed.
+ */
 Ir_Status Ir_CapturePoll(void);
 
-/** @brief Stop learning and finalize the waveform. */
+/**
+ * @brief Stop an active learning operation and finalize its waveform.
+ *
+ * @retval IR_OK The waveform and carrier frequency were finalized.
+ * @retval IR_BAD_ARGUMENT No capture is active.
+ * @retval IR_TIMEOUT The capture did not contain a usable signal.
+ * @retval IR_BUFFER_FULL The final mark did not fit in the waveform.
+ * @retval IR_UNSUPPORTED The carrier frequency could not be measured or is
+ *                        outside the supported range.
+ */
 Ir_Status Ir_CaptureStop(void);
 
-/** @brief true while a learn operation is active. */
+/**
+ * @brief Check whether a learning operation is active.
+ *
+ * @return true while capture is active; otherwise false.
+ */
 bool Ir_CaptureIsActive(void);
 
-/** @brief Analyze a learned waveform. */
+/**
+ * @brief Analyze a learned waveform and decode a supported protocol if found.
+ *
+ * Unrecognized but valid waveforms are reported as IR_PROTOCOL_RAW.
+ *
+ * @param[in] waveform Waveform to validate and analyze.
+ * @param[out] analysis Protocol, carrier, frame, and decoded-field result.
+ * @retval IR_OK Analysis completed, including a valid raw fallback.
+ * @retval IR_BAD_ARGUMENT An argument or waveform field is invalid.
+ */
 Ir_Status Ir_Analyze(const Ir_Waveform* waveform, Ir_Analysis* analysis);
 
-/** @brief Transmit a waveform through the transistor-driven TSAL6200. */
+/**
+ * @brief Transmit a waveform through the transistor-driven TSAL6200.
+ *
+ * @param[in] waveform Waveform to transmit. It must remain valid until
+ *                     Ir_TransmitIsBusy() returns false.
+ * @param[in] repeat_count Number of additional transmissions after the first.
+ * @retval IR_OK Asynchronous transmission started.
+ * @retval IR_BUSY A capture or transmission is already active.
+ * @retval IR_BAD_ARGUMENT The waveform is invalid.
+ * @retval IR_HAL_ERROR A platform timer or carrier operation failed.
+ */
 Ir_Status Ir_Transmit(const Ir_Waveform* waveform, uint8_t repeat_count);
 
-/** @brief true while transmit is active. */
+/**
+ * @brief Check whether an asynchronous transmission is active.
+ *
+ * @return true while transmission is active; otherwise false.
+ */
 bool Ir_TransmitIsBusy(void);
 
-/** @brief Stop any active transmit. */
+/**
+ * @brief Cancel an active transmission and force the carrier output off.
+ */
 void Ir_TransmitCancel(void);
 
-/** @brief Generate a complete AC-style frame from state. */
+/**
+ * @brief Generate a complete AC-style frame from appliance state.
+ *
+ * A real appliance-specific encoder is required. Until one is selected this
+ * function validates the state and returns IR_UNSUPPORTED.
+ *
+ * @param[in] state Complete desired air-conditioner state.
+ * @param[out] waveform Destination initialized for a stateful AC protocol.
+ * @retval IR_UNSUPPORTED The state is valid, but no appliance codec is selected.
+ * @retval IR_BAD_ARGUMENT An argument or state field is invalid.
+ */
 Ir_Status Ir_GenerateAcFrame(const Ir_AcState* state, Ir_Waveform* waveform);
 
-/** @brief Timer-capture ISR hook for receiver edges. */
+/**
+ * @brief Process one receiver edge from the timer-capture ISR.
+ *
+ * @param[in] captured_ticks Captured value from the 1 MHz receiver timer.
+ * @param[in] pin_is_low Sampled active-low receiver level. Backends that only
+ *                       capture rising edges may pass false.
+ * @note Call only from the receiver timer interrupt context.
+ */
 void Ir_CaptureEdgeFromISR(uint32_t captured_ticks, bool pin_is_low);
 
-/** @brief Timer ISR hook for transmit mark/space timing. */
+/**
+ * @brief Advance the transmit mark/space state machine from the timer ISR.
+ *
+ * @note Call only from the transmit-envelope timer interrupt context.
+ */
 void Ir_TransmitTimerFromISR(void);
 
 #ifdef __cplusplus
